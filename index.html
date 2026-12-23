@@ -194,6 +194,7 @@
     /* Messages */
     #message   { order: 10; }
     #countdown { order: 11; }
+    #feedback  { order: 12; }
     .message {
       text-align: center; font-size: 0.9rem;
       padding: 18px 22px; border-radius: 10px;
@@ -227,6 +228,35 @@
       transition: opacity 0.15s;
     }
     #btn-share:hover { opacity: 0.85; }
+
+    /* End-of-puzzle feedback (sent to the Timepass Games hub) */
+    .feedback {
+      width: 100%; max-width: 360px; margin: 0 0 16px;
+      padding: 14px 16px; border-radius: 10px;
+      background: var(--surface); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 10px; text-align: center;
+    }
+    .feedback.hidden { display: none; }
+    .feedback-title { font-weight: 700; color: var(--text); }
+    .feedback .hint { color: var(--muted); font-size: 0.84rem; }
+    .thumbs { display: flex; justify-content: center; gap: 14px; }
+    .thumb {
+      font-size: 1.5rem; width: 58px; height: 48px; border-radius: 10px; cursor: pointer;
+      background: var(--bg); border: 2px solid var(--accent); box-shadow: 0 3px 0 var(--accent);
+    }
+    .thumb:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--accent); }
+    .feedback textarea {
+      width: 100%; font: inherit; font-size: 16px; /* stops iOS zooming in */
+      padding: 10px 12px; border-radius: 8px; resize: vertical;
+      border: 2px solid var(--border); background: #fff; color: var(--text);
+    }
+    .feedback textarea:focus { outline: none; border-color: var(--accent); }
+    .feedback-send {
+      padding: 9px 28px; border-radius: 8px; border: none; cursor: pointer;
+      background: var(--accent); color: #fff; font-size: 0.9rem; font-weight: 700;
+    }
+    .feedback-send:disabled { opacity: 0.45; cursor: default; }
+    .honeypot { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 
     /* Keyboard */
     .keyboard { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 360px; }
@@ -445,6 +475,23 @@
   <div class="message"     id="message"></div>
   <button id="btn-share">Share 🌶️</button>
   <div class="countdown"   id="countdown"></div>
+  <div class="feedback hidden" id="feedback">
+    <div id="fb-ask">
+      <div class="feedback-title">Enjoying SpiceMix?</div>
+      <div class="thumbs" style="margin-top:10px">
+        <button class="thumb" data-vote="up" aria-label="Thumbs up">👍</button>
+        <button class="thumb" data-vote="down" aria-label="Thumbs down">👎</button>
+      </div>
+      <input class="honeypot" id="fb-website" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+    </div>
+    <form id="fb-note" class="feedback" style="display:none;padding:0;margin:0;border:0;background:none">
+      <div class="feedback-title" id="fb-thanks"></div>
+      <label class="hint" for="fb-text">Anything we should change or add? (optional)</label>
+      <textarea id="fb-text" rows="3" maxlength="500"></textarea>
+      <button type="submit" class="feedback-send" id="fb-send" disabled>Send</button>
+    </form>
+    <div class="feedback-title" id="fb-done" style="display:none">Thanks for telling us! 🌶️</div>
+  </div>
   <div class="keyboard"    id="keyboard"></div>
 
   <input id="hidden-input" type="text" inputmode="none" autocomplete="off"
@@ -867,6 +914,7 @@
       }
 
       document.getElementById('btn-share').style.display = over ? 'block' : 'none';
+      updateFeedback(over);
       if (over && !_cdTimer) startCountdown();
       if (!over) {
         document.getElementById('countdown').textContent = '';
@@ -943,6 +991,64 @@
       const streak  = loadStreak().streak;
       document.getElementById('daily-label').textContent = streak > 0 ? dateStr + '  🔥 ' + streak : dateStr;
     }
+
+    // ---- Feedback ----
+    // A thumbs up/down when a puzzle ends, then an optional note. Sent to the Timepass
+    // Games hub, which collects feedback for every game. Asked once per day.
+    var FEEDBACK_URL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+      ? 'http://localhost:8788/api/feedback'
+      : 'https://timepassgames.app/api/feedback';
+    var FEEDBACK_KEY = 'spicemix-feedback';
+    var fbVote = null;
+    var fbShownToday = false;
+
+    function sendFeedback(body) {
+      body.game = 'spicemix';
+      body.website = document.getElementById('fb-website').value;
+      // Best effort: the player never waits on this or sees an error.
+      fetch(FEEDBACK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        keepalive: true,
+      }).catch(function(){});
+    }
+
+    function updateFeedback(over) {
+      const box = document.getElementById('feedback');
+      let asked = null;
+      try { asked = localStorage.getItem(FEEDBACK_KEY); } catch (e) {}
+      // Keep showing the card after a vote until the page reloads, so the note box stays put.
+      if (over && (asked !== todayStr() || fbShownToday)) {
+        fbShownToday = true;
+        box.classList.remove('hidden');
+      } else {
+        box.classList.add('hidden');
+      }
+    }
+
+    document.querySelectorAll('#feedback .thumb').forEach(function(btn) {
+      btn.onclick = function() {
+        fbVote = btn.dataset.vote;
+        sendFeedback({ vote: fbVote });
+        try { localStorage.setItem(FEEDBACK_KEY, todayStr()); } catch (e) {}
+        document.getElementById('fb-ask').style.display = 'none';
+        document.getElementById('fb-thanks').textContent = 'Thanks! ' + (fbVote === 'up' ? '👍' : '👎');
+        document.getElementById('fb-text').placeholder = fbVote === 'up' ? 'What did you like?' : 'What could be better?';
+        document.getElementById('fb-note').style.display = 'flex';
+      };
+    });
+    document.getElementById('fb-text').addEventListener('input', function(e) {
+      document.getElementById('fb-send').disabled = !e.target.value.trim();
+    });
+    document.getElementById('fb-note').addEventListener('submit', function(e) {
+      e.preventDefault();
+      const text = document.getElementById('fb-text').value.trim();
+      if (!fbVote || !text) return;
+      sendFeedback({ vote: fbVote, text: text });
+      document.getElementById('fb-note').style.display = 'none';
+      document.getElementById('fb-done').style.display = 'block';
+    });
 
     function pick(r, c) {
       if (state.won || state.lost || r !== state.activeRow || isHintedCell(r, c)) return;
@@ -1203,6 +1309,8 @@
     }
 
     document.addEventListener('keydown', function(e) {
+      // Let the feedback box have its own keys (arrows, backspace, enter).
+      if (e.target && e.target.closest && e.target.closest('#feedback')) return;
       if (!document.getElementById('modal').classList.contains('hidden') ||
           !document.getElementById('stats-modal').classList.contains('hidden')) {
         if (e.key === 'Escape') { closeHelp(); closeStats(); }
